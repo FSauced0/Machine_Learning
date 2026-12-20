@@ -1,0 +1,153 @@
+import numpy as np
+import os
+import gymnasium as gym
+import tensorflow as tf
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import Dense, Input
+import matplotlib.pyplot as plt
+
+if os.path.exists("cartpole_model.keras"):
+    model = tf.keras.models.load_model("cartpole_model.keras")
+    print("Continuing previous training")
+else:
+    model= Sequential([
+        tf.keras.Input(shape=(4,)),
+        Dense(units = 5, activation = "relu" , name = "Layer 1"),
+        Dense(units = 1, activation = "sigmoid", name = "Output Layer")])
+    print("Starting new training")
+
+optimizer=tf.keras.optimizers.Adam(learning_rate = 1e-5)
+
+#Reward fucntion
+def reward_function(state,terminated):
+    #linear quadratic control(LQR)
+    Q = np.diag([0.5, 0.1, 6, 0.1])
+
+    reward = 1 - state.T @ Q @ state
+    if terminated:
+        reward = -5
+    return reward
+
+def discounted_returns(rewards, gamma=0.99):
+
+    returns = np.zeros(len(rewards))
+    G = 0.0
+
+    for t in range(len(rewards)-1, -1, -1):
+
+        G = rewards[t] + gamma * G
+        returns[t] = G
+
+    return returns
+# Create environment
+env = gym.make("CartPole-v1")
+
+num_episodes = 1000
+episode_rewards = []
+
+for episode in range(num_episodes):
+
+    state, info = env.reset()
+
+    # Initialize episode data
+    states = []
+    actions = []
+    rewards = []
+
+    for t in range(500):
+
+        # Forward propagation
+        state_tensor = tf.convert_to_tensor(
+            state.reshape(1, 4), dtype=tf.float32
+        )
+
+        probability = model(state_tensor)
+        p = probability.numpy().item()
+
+        # Choose action
+        action = np.random.choice([0, 1], p=[1-p, p])
+
+        # Execute action
+        next_state, reward, terminated, truncated, info = env.step(action)
+
+        # Calculate custom reward
+        reward = reward_function(next_state, terminated)
+
+        # Store experience
+        states.append(state.copy())
+        actions.append(action)
+        rewards.append(reward)
+
+        state = next_state
+
+        if terminated or truncated:
+            break
+
+    # EPISODE FINISHED
+
+    returns = discounted_returns(rewards)
+
+    states_tensor = tf.convert_to_tensor(states, dtype=tf.float32)
+    actions_tensor = tf.convert_to_tensor(actions, dtype=tf.float32)
+    returns_tensor = tf.convert_to_tensor(returns, dtype=tf.float32)
+
+    # Calculate policy gradient loss
+    with tf.GradientTape() as tape:
+
+        probabilities = tf.squeeze(model(states_tensor), axis=1)
+
+        selected_probabilities = (
+            actions_tensor * probabilities
+            + (1 - actions_tensor) * (1 - probabilities)
+        )
+
+        log_probabilities = tf.math.log(
+            selected_probabilities + 1e-8
+        )
+
+        loss = -tf.reduce_mean(
+            returns_tensor * log_probabilities
+        )
+
+    # Backpropagation
+    gradients = tape.gradient(loss, model.trainable_variables)
+
+    # Update weights and biases
+    optimizer.apply_gradients(
+        zip(gradients, model.trainable_variables)
+    )
+
+    # Track training performance
+    episode_rewards.append(sum(rewards))
+
+    print(
+        f"Episode: {episode + 1} | "
+        f"Steps: {len(states)} | "
+        f"Reward: {sum(rewards):.2f} | "
+        f"Loss: {loss.numpy():.4f}"
+    )
+
+env.close()
+model.save("cartpole_model.keras")
+window = 50
+
+moving_average = np.convolve(
+    episode_rewards,
+    np.ones(window) / window,
+    mode="valid"
+)
+
+plt.plot(episode_rewards, alpha=0.3, label="Episode Reward")
+
+plt.plot(
+    range(window - 1, len(episode_rewards)),
+    moving_average,
+    label="50-Episode Average"
+)
+
+plt.xlabel("Episode")
+plt.ylabel("Total Reward")
+plt.title("REINFORCE Training Performance")
+plt.legend()
+plt.grid()
+plt.show()
